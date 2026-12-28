@@ -1,0 +1,19 @@
+# Entorno virtual (cada equipo crea el suyo)
+.venv/
+
+# Caché de Python
+__pycache__/
+*.py[cod]
+
+# Configuración local: contiene claves de API, nunca se sube al repositorio
+config.json
+config.local.json
+.env
+.env.*
+
+# Basura del sistema y editores
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
