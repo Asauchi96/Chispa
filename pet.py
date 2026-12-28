@@ -4547,6 +4547,269 @@ class SettingsDialog(QDialog):
 HotkeyDialog = SettingsDialog
 
 
+class FirstRunKeyDialog(QDialog):
+    """Bienvenida del primer arranque: pide al usuario su propia clave de API.
+
+    Solo se muestra cuando no hay ninguna clave disponible (ni en config.json
+    ni en las variables de entorno) y la app se inicia con normalidad. La clave
+    se guarda únicamente en config.json, que es local y está ignorado por git.
+    """
+
+    WIDTH = 420
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(
+            parent,
+            Qt.WindowType.Dialog
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowTitle("Configura tu clave de API · Chispa")
+        self.setModal(True)
+        self.setFixedWidth(self.WIDTH)
+        self._drag_offset: QPoint | None = None
+
+        title = QLabel("¡Hola! Soy Chispa")
+        title.setStyleSheet(
+            "color: #f2f6ff; font-family: 'Segoe UI'; font-size: 13pt; font-weight: 700;"
+            " background: transparent;"
+        )
+        intro = QLabel(
+            "Para buscar y responderte necesito tu propia clave de API de Gemini. "
+            "Es gratuita y se guarda solo en este equipo."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(
+            "color: #cbd7f2; font-family: 'Segoe UI'; font-size: 10pt;"
+            " background: transparent;"
+        )
+        steps = QLabel(
+            "1. Entra en <a href=\"https://aistudio.google.com/apikey\" "
+            "style=\"color:#82b4ff;\">Google AI Studio</a> y crea una clave gratuita.<br>"
+            "2. Pégala aquí abajo y pulsa <b>Guardar y empezar</b>."
+        )
+        steps.setTextFormat(Qt.TextFormat.RichText)
+        steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        steps.setOpenExternalLinks(True)
+        steps.setWordWrap(True)
+        steps.setStyleSheet(
+            "color: #aebad6; font-family: 'Segoe UI'; font-size: 9.5pt;"
+            " background: transparent;"
+        )
+
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("Pega aquí tu clave de API de Gemini…")
+        self.key_edit.setFixedHeight(40)
+        self.key_edit.setToolTip(
+            "Se guarda solo en este equipo, en config.json (ignorado por git). "
+            "No se sube al repositorio."
+        )
+        self.key_edit.setStyleSheet(
+            """
+            QLineEdit {
+                background: #12141f;
+                border: 1px solid #3a4560;
+                border-radius: 10px;
+                color: #f2f6ff;
+                font-family: 'Segoe UI';
+                font-size: 10.5pt;
+                padding: 4px 12px;
+                selection-background-color: #3d5fd6;
+                selection-color: #ffffff;
+            }
+            QLineEdit:focus {
+                border: 2px solid #6f95ff;
+                background: #161a29;
+            }
+            """
+        )
+
+        self._error = QLabel("")
+        self._error.setWordWrap(True)
+        self._error.setStyleSheet(
+            "color: #ff9f93; font-family: 'Segoe UI'; font-size: 9pt;"
+            " background: transparent;"
+        )
+        self._error.hide()
+
+        privacy = QLabel(
+            "Se guarda solo en este equipo (config.json, ignorado por git); nunca se sube "
+            "al repositorio."
+        )
+        privacy.setWordWrap(True)
+        privacy.setStyleSheet(
+            "color: #7f8ba8; font-family: 'Segoe UI'; font-size: 8.5pt;"
+            " background: transparent;"
+        )
+
+        later = QPushButton("Más tarde")
+        save = QPushButton("Guardar y empezar")
+        for button in (later, save):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setFixedHeight(34)
+        later.setToolTip("Podrás añadir tu clave más tarde en Ajustes → Clave de API.")
+        later.setStyleSheet(
+            """
+            QPushButton {
+                background: rgba(255, 255, 255, 14);
+                color: #dfe7fb;
+                border: 1px solid rgba(255, 255, 255, 26);
+                border-radius: 9px;
+                padding: 6px 14px;
+                font-family: 'Segoe UI';
+                font-size: 9.5pt;
+                font-weight: 600;
+            }
+            QPushButton:hover { background: rgba(255, 255, 255, 30); }
+            QPushButton:pressed { background: rgba(255, 255, 255, 8); }
+            """
+        )
+        save.setStyleSheet(
+            """
+            QPushButton {
+                background: #4f7cff;
+                color: #ffffff;
+                border: none;
+                border-radius: 9px;
+                padding: 6px 18px;
+                font-family: 'Segoe UI';
+                font-size: 9.5pt;
+                font-weight: 700;
+            }
+            QPushButton:hover { background: #6a91ff; }
+            QPushButton:pressed { background: #3f68e0; }
+            """
+        )
+
+        buttons = QHBoxLayout()
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(8)
+        buttons.addWidget(later)
+        buttons.addStretch(1)
+        buttons.addWidget(save)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(8)
+        layout.addWidget(title)
+        layout.addSpacing(2)
+        layout.addWidget(intro)
+        layout.addWidget(steps)
+        layout.addSpacing(4)
+        layout.addWidget(self.key_edit)
+        layout.addWidget(self._error)
+        layout.addWidget(privacy)
+        layout.addSpacing(6)
+        layout.addLayout(buttons)
+
+        self.key_edit.returnPressed.connect(self._try_accept)
+        self.key_edit.textChanged.connect(self._on_text_changed)
+        later.clicked.connect(self.reject)
+        save.clicked.connect(self._try_accept)
+        self._fit_height()
+
+    def api_key(self) -> str:
+        return self.key_edit.text().strip()
+
+    def _on_text_changed(self, text: str) -> None:
+        if self._error.isVisible() and text.strip():
+            self._error.hide()
+            self._fit_height()
+
+    def _try_accept(self) -> None:
+        if not self.api_key():
+            self._error.setText(
+                "Pega tu clave de API para continuar, o pulsa «Más tarde»."
+            )
+            self._error.show()
+            self._fit_height()
+            self.key_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
+        self.accept()
+
+    def _fit_height(self) -> None:
+        layout = self.layout()
+        if layout is None:
+            return
+        layout.invalidate()
+        layout.activate()
+        margins = layout.contentsMargins()
+        width = self.WIDTH - margins.left() - margins.right()
+        height = layout.heightForWidth(width)
+        if height <= 0:
+            height = layout.sizeHint().height()
+        self.setFixedHeight(max(int(height), layout.minimumSize().height()))
+
+    def place_near(self, anchor: QRect) -> None:
+        self._fit_height()
+        screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        x = anchor.center().x() - self.width() // 2
+        x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+        gap = 10
+        y = anchor.top() - self.height() - gap
+        if y < avail.top() + 8:
+            y = anchor.bottom() + gap
+        y = max(avail.top() + 8, min(y, avail.bottom() - self.height() - 8))
+        self.move(x, y)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (API de Qt)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 16, 16)
+        p.fillPath(path, QColor(23, 25, 35, 248))
+        p.setPen(QPen(QColor(255, 255, 255, 42), 1))
+        p.drawPath(path)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.key_edit.setFocus(Qt.FocusReason.MouseFocusReason)
+            self._drag_offset = (
+                event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            )
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def _focus_key(self) -> None:
+        if self.isVisible():
+            self.key_edit.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+
+    def _activate_for_capture(self) -> None:
+        if not self.isVisible():
+            return
+        _force_window_foreground(self)
+        self._focus_key()
+
+    def event(self, event) -> bool:  # noqa: N802
+        handled = super().event(event)
+        if event.type() == QEvent.Type.WindowActivate and self.isVisible():
+            QTimer.singleShot(0, self._focus_key)
+        return handled
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._activate_for_capture()
+        QTimer.singleShot(0, self._activate_for_capture)
+        QTimer.singleShot(90, self._activate_for_capture)
+
+
 # --------------------------------------------------------------------------- #
 # Burbuja de respuesta
 # --------------------------------------------------------------------------- #
@@ -4835,9 +5098,11 @@ class PetController(QObject):
         self._hotkey_suspended = False
         self._hotkey_dialog_open = False
         self._hotkey_dialog_opening = False
+        self._key_dialog_open = False
         # Con --startup (inicio automático con Windows) Chispa arranca oculta:
         # solo queda el icono de la bandeja y el atajo global, sin personaje,
         # burbuja ni caja de pregunta, hasta que el usuario la llama.
+        self._start_minimized = bool(start_minimized)
         self._pet_shown = not start_minimized
         self._quitting = False
         self._tray_toggle_action = None
@@ -4963,6 +5228,14 @@ class PetController(QObject):
             )
         )
 
+    def _any_dialog_open(self) -> bool:
+        """True si hay un diálogo modal propio abierto (ajustes o bienvenida)."""
+        return (
+            self._hotkey_dialog_open
+            or self._hotkey_dialog_opening
+            or self._key_dialog_open
+        )
+
     def _on_hotkey_pressed(self) -> None:
         """El atajo global alterna entre llamar a Chispa y minimizarla.
 
@@ -4970,7 +5243,7 @@ class PetController(QObject):
         con su entrada y abre la caja. Con la caja ya abierta, la minimiza con
         el desvanecimiento y cierra la caja y la burbuja.
         """
-        if self._quitting or self._hotkey_dialog_open or self._hotkey_dialog_opening:
+        if self._quitting or self._any_dialog_open():
             return
         if self.input.isVisible():
             self.hide_pet()
@@ -4978,7 +5251,7 @@ class PetController(QObject):
             self.open_input()
 
     def _check_config_changes(self) -> None:
-        if self._hotkey_dialog_open or self._hotkey_dialog_opening:
+        if self._any_dialog_open():
             # Mientras los ajustes están abiertos se está previsualizando y no
             # se debe pisar el resultado con lo que aún hay en config.json.
             return
@@ -5116,7 +5389,7 @@ class PetController(QObject):
             return
         if not self._pet_shown or self._quitting or not self.pet.isVisible():
             return
-        if self._hotkey_dialog_open or self._hotkey_dialog_opening:
+        if self._any_dialog_open():
             return
         if self._point_is_own_ui(QCursor.pos()):
             return
@@ -5218,7 +5491,7 @@ class PetController(QObject):
         de la bandeja) puede dejar el menú con el agarre del ratón o impedir
         que el diálogo reciba el teclado; por eso se espera un instante.
         """
-        if self._quitting or self._hotkey_dialog_open or self._hotkey_dialog_opening:
+        if self._quitting or self._any_dialog_open():
             return
         self._hotkey_dialog_opening = True
         QTimer.singleShot(120, self._open_hotkey_dialog_deferred)
@@ -5239,7 +5512,7 @@ class PetController(QObject):
         Registro de Windows y los ajustes (incluida la clave de API) se guardan
         solo al aceptar.
         """
-        if self._quitting or self._hotkey_dialog_open:
+        if self._quitting or self._any_dialog_open():
             return
         self._hotkey_dialog_open = True
         self._hotkey_dialog_opening = False
@@ -5315,10 +5588,61 @@ class PetController(QObject):
                 "Ajustes guardados. Atajo global desactivado; pulsa Chispa para preguntar."
             )
 
+    def prompt_api_key_if_needed(self) -> bool:
+        """Pide la clave de API en el primer arranque si aún no hay ninguna.
+
+        Se llama desde `main()` al iniciar con normalidad. No muestra nada si
+        ya hay clave (en `config.json` o en el entorno), si Chispa arrancó
+        minimizada (--startup) o si hay otro diálogo abierto. Devuelve True si
+        el usuario guardó una clave nueva.
+        """
+        if (
+            self._quitting
+            or self._start_minimized
+            or self._any_dialog_open()
+        ):
+            return False
+        cfg = load_config()
+        self.cfg = cfg
+        if resolve_api_key(cfg):
+            return False
+        self._key_dialog_open = True
+        dialog = None
+        try:
+            dialog = FirstRunKeyDialog(self.pet)
+            dialog.place_near(self.pet.anchor_rect())
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                key = ""
+            else:
+                key = dialog.api_key()
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
+            self._key_dialog_open = False
+        if self._quitting:
+            return False
+        if not key:
+            log("Primer arranque: clave de API pospuesta por el usuario.")
+            self._notify(
+                "Añade tu clave de API cuando quieras en Ajustes → Clave de API.",
+                6000,
+            )
+            return False
+        cfg = load_config()
+        cfg["api_key"] = key
+        save_config(cfg)
+        self.cfg = cfg
+        self._config_stamp = self._file_stamp()
+        log("Clave de API guardada desde el diálogo de bienvenida.")
+        self._notify(
+            "Clave de API guardada. Ya puedes preguntarme lo que quieras.", 4000
+        )
+        return True
+
     # -- interfaz ------------------------------------------------------------------ #
 
     def open_input(self) -> None:
-        if self._quitting:
+        if self._quitting or self._any_dialog_open():
             return
         # Refleja en el interruptor cualquier edición manual de config.json.
         self.cfg = load_config()
@@ -5511,6 +5835,10 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(icon)
 
     controller = PetController(app, icon, start_minimized=start_minimized)
+    # Primer arranque sin clave: pídela antes de nada (no con --startup).
+    prompt_key = getattr(controller, "prompt_api_key_if_needed", None)
+    if prompt_key is not None:
+        prompt_key()
     exit_code = app.exec()
 
     try:

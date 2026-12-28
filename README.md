@@ -27,13 +27,20 @@ ocultarla o salir, se deshace en partículas.
 3. Consigue una clave gratuita de Gemini en Google AI Studio: <https://aistudio.google.com/apikey>
 4. Arranca Chispa con doble clic en **`iniciar.bat`** (sin ventana de consola) o, si quieres
    ver errores en pantalla, ejecuta `.venv\Scripts\python.exe pet.py`. La primera vez se
-   crea `config.json` con los valores por defecto y `api_key` vacía.
-5. Introduce la clave: clic derecho en Chispa o en el icono de la bandeja → *Ajustes…* →
-   sección **CLAVE DE API**, pega la clave y pulsa *Guardar*. El campo se ve enmascarado y
-   la clave se guarda solo en tu `config.json` local (que está en `.gitignore` y no se sube
-   al repositorio). También puedes copiar `config.example.json` a `config.json` y rellenar
-   `"api_key"`, o definir la variable de entorno `GEMINI_API_KEY` (tiene prioridad sobre
-   `config.json`). `config.json` se relee en cada pregunta: no hace falta reiniciar.
+   crea `config.json` con los valores por defecto y `api_key` vacía; como aún no hay clave,
+   Chispa muestra un diálogo de bienvenida pidiéndote **tu propia clave de API de Gemini**.
+   Pega la clave en el campo (se ve enmascarada), pulsa *Guardar y empezar* y listo: se
+   escribe en tu `config.json` local y ya puedes preguntar sin reiniciar.
+5. Si pulsas *Más tarde*, Chispa arranca igualmente y te recordará la clave en el siguiente
+   inicio (o al preguntar). Puedes añadirla cuando quieras desde clic derecho en Chispa o en
+   el icono de la bandeja → *Ajustes…* → sección **CLAVE DE API** → *Guardar*. También puedes
+   copiar `config.example.json` a `config.json` y rellenar `"api_key"`, o definir la variable
+   de entorno `GEMINI_API_KEY` (tiene prioridad sobre `config.json`).
+   El diálogo de bienvenida solo aparece si no hay ninguna clave disponible (ni en
+   `config.json` ni en `GEMINI_API_KEY`/`GOOGLE_API_KEY`); con `--startup` no se muestra
+   porque Chispa arranca minimizada en la bandeja. La clave se guarda solo en tu
+   `config.json` local (que está en `.gitignore` y no se sube al repositorio).
+   `config.json` se relee en cada pregunta: no hace falta reiniciar.
    Para la búsqueda web **no hace falta clave**: usa `ddgs`, que ya viene instalado en `.venv`.
 6. Si quieres que se abra sola (minimizada en la bandeja) al iniciar sesión en Windows,
    activa la casilla *Iniciar Chispa automáticamente al iniciar sesión* en *Ajustes…*.
@@ -66,8 +73,8 @@ La app no necesita reiniciarse: `config.json` se relee en cada pregunta.
 - **Minimizar con un clic fuera**: un clic en cualquier otro sitio (el escritorio, otra
   ventana o la zona transparente alrededor de Chispa) la minimiza con su desvanecimiento y
   cierra la caja y la burbuja. Los clics sobre la propia Chispa, su caja de pregunta, la
-  burbuja o sus menús no la ocultan; si el diálogo *Ajustes de Chispa* está abierto, un
-  clic fuera tampoco la minimiza.
+  burbuja o sus menús no la ocultan; si el diálogo *Ajustes de Chispa* o el de bienvenida
+  para la clave de API está abierto, un clic fuera tampoco la minimiza.
 - **Ajustes (clave de API, atajo y controles deslizantes)**: clic derecho sobre Chispa o en
   el icono de bandeja → *Ajustes…* (el diálogo se titula *Ajustes de Chispa*). Incluye:
   - *Clave de API*: campo enmascarado para pegar la clave de Gemini. Al pulsar *Guardar* se
@@ -162,7 +169,7 @@ por defecto (cópiala como `config.json` o deja que la app lo cree sola al arran
 
 | Clave | Descripción |
 | --- | --- |
-| `api_key` | Clave de Gemini. Se puede pegar desde *Ajustes… → Clave de API*. También se acepta `GEMINI_API_KEY` o `GOOGLE_API_KEY` en el entorno (tienen prioridad). |
+| `api_key` | Clave de Gemini. Si falta al arrancar, Chispa la pide con el diálogo de bienvenida; también se puede pegar desde *Ajustes… → Clave de API*. Se acepta `GEMINI_API_KEY` o `GOOGLE_API_KEY` en el entorno (tienen prioridad). |
 | `model` | Modelo de Gemini a usar. Por defecto `gemini-3.5-flash-lite`. |
 | `system_instruction` | Personalidad e instrucciones de la mascota. `{fecha}` se sustituye por la fecha de hoy. |
 | `hotkey` | Atajo global que alterna entre llamar a Chispa y minimizarla: con la caja de pregunta cerrada (o Chispa oculta) la muestra si hace falta y abre la caja; con la caja abierta la oculta con el desvanecimiento cerrando caja y burbuja. Acepta una tecla suelta o una combinación (ver ejemplos abajo). `""` lo desactiva (siempre queda el clic y la bandeja). Los cambios se aplican **en caliente**, sin reiniciar. |
@@ -307,6 +314,14 @@ Puedes cambiarlo de tres formas, todas sin reiniciar:
   animación de entrada como siempre. La casilla de *Ajustes…* lee el estado real del
   Registro al abrirse y solo lo modifica al pulsar *Guardar*; si el atajo nuevo no se
   puede registrar, se revierte también el cambio de inicio automático y no se guarda nada.
+- Primer arranque sin clave: `main()` llama a `PetController.prompt_api_key_if_needed()`
+  antes de `app.exec()`. Si no hay clave disponible (ni en `config.json` ni en
+  `GEMINI_API_KEY`/`GOOGLE_API_KEY`) y no se arrancó con `--startup`, abre
+  `FirstRunKeyDialog`: campo enmascarado, pasos con enlace a Google AI Studio y botones
+  *Guardar y empezar* / *Más tarde*. Al guardar escribe solo `api_key` en `config.json`
+  (sin tocar el resto de ajustes) y actualiza la configuración en caliente; con *Más tarde*
+  no guarda nada y la clave se vuelve a pedir en el siguiente inicio sin clave. Mientras el
+  diálogo está abierto se ignoran el atajo global y el clic fuera.
 - La caja de pregunta usa el mismo forzado de primer plano al mostrarse (al instante y
   con reintentos a 0 y 90 ms) y devuelve el foco a su `QLineEdit` en cada activación de
   la ventana; así las teclas van a Chispa y no a la aplicación que estaba delante.
@@ -317,7 +332,8 @@ Puedes cambiarlo de tres formas, todas sin reiniciar:
   un menú abierto ni la bandeja, llama a `hide_pet()`: misma salida que el atajo. El
   sondeo se detiene mientras Chispa está oculta y se reanuda al mostrarla, ignorando el
   clic que ya estuviera pulsado en ese momento. Mientras el diálogo *Ajustes de Chispa*
-  está abierto o abriéndose, el sondeo no minimiza a Chispa.
+  está abierto o abriéndose, o el de bienvenida para la clave de API está abierto, el
+  sondeo no minimiza a Chispa.
 - Cada pregunta sigue este flujo: primero se busca en la web con `ddgs` (si `web_search`
   está activo; el interruptor **Web** de la caja fija y guarda ese ajuste en el momento),
   después los resultados se le pasan a Gemini como contexto y la respuesta llega en
