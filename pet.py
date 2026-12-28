@@ -42,6 +42,7 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
@@ -49,6 +50,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QDesktopServices,
     QFont,
     QIcon,
     QImage,
@@ -1124,6 +1126,76 @@ def _exception_code(exc: Exception, detail: str) -> int | None:
     if match:
         return int(match.group(1))
     return None
+
+
+KEY_CHECK_TIMEOUT_MS = 8000
+KEY_CHECK_UI_TIMEOUT_MS = 9000
+AI_STUDIO_URL = "https://aistudio.google.com/apikey"
+INVALID_KEY_MESSAGE = (
+    "Google rechazó esa clave. Comprueba que la copiaste entera o crea una nueva "
+    "en Google AI Studio."
+)
+UNVERIFIED_KEY_MESSAGE = (
+    "No pude comprobar la clave con Gemini (revisa tu conexión). "
+    "Puedes guardarla igualmente."
+)
+
+
+def _open_external_url(url: str) -> bool:
+    """Abre una URL en el navegador del sistema (sin lanzar excepciones)."""
+    try:
+        return bool(QDesktopServices.openUrl(QUrl(url)))
+    except Exception:
+        return False
+
+
+def validate_gemini_key(api_key: str) -> tuple[str, str]:
+    """Comprueba una clave de Gemini con una petición mínima (listar modelos).
+
+    Devuelve `("ok", "")` si la clave es válida; `("invalid", mensaje)` si
+    Google la rechaza por autenticación; y `("unverified", mensaje)` si no se
+    pudo comprobar (sin conexión, timeout, error del servidor, etc.). Nunca
+    incluye la clave en los mensajes ni en los registros.
+    """
+    api_key = (api_key or "").strip()
+    if not api_key:
+        return ("invalid", "Pega tu clave de API para continuar.")
+    try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=KEY_CHECK_TIMEOUT_MS),
+        )
+        pager = client.models.list(config=types.ListModelsConfig(page_size=1))
+        next(iter(pager), None)
+    except Exception as exc:
+        detail = " ".join(str(exc).split())
+        low = detail.lower()
+        code = _exception_code(exc, detail)
+        invalid_markers = (
+            "api_key_invalid",
+            "api key not valid",
+            "api key expired",
+            "invalid api key",
+            "api_key_service_blocked",
+            "unauthenticated",
+            "permission_denied",
+        )
+        if code in (401, 403) or any(marker in low for marker in invalid_markers):
+            return ("invalid", INVALID_KEY_MESSAGE)
+        if (
+            code == 429
+            or "resource_exhausted" in low
+            or "quota" in low
+            or "rate limit" in low
+        ):
+            # La clave es válida aunque ahora mismo no tenga cuota disponible.
+            log("Comprobación de clave: Gemini respondió con límite de cuota; se acepta.")
+            return ("ok", "")
+        return ("unverified", UNVERIFIED_KEY_MESSAGE)
+    return ("ok", "")
 
 
 def describe_error(exc: Exception, model: str) -> str:
@@ -4576,8 +4648,8 @@ class FirstRunKeyDialog(QDialog):
             " background: transparent;"
         )
         intro = QLabel(
-            "Para buscar y responderte necesito tu propia clave de API de Gemini. "
-            "Es gratuita y se guarda solo en este equipo."
+            "Para responder tus preguntas necesito tu propia clave gratuita de Gemini. "
+            "Se consigue con tu cuenta de Google en menos de un minuto."
         )
         intro.setWordWrap(True)
         intro.setStyleSheet(
@@ -4585,13 +4657,9 @@ class FirstRunKeyDialog(QDialog):
             " background: transparent;"
         )
         steps = QLabel(
-            "1. Entra en <a href=\"https://aistudio.google.com/apikey\" "
-            "style=\"color:#82b4ff;\">Google AI Studio</a> y crea una clave gratuita.<br>"
-            "2. Pégala aquí abajo y pulsa <b>Guardar y empezar</b>."
+            "1. Abre Google AI Studio con tu cuenta de Google y crea una clave gratuita.<br>"
+            "2. Copia la clave y pégala aquí abajo."
         )
-        steps.setTextFormat(Qt.TextFormat.RichText)
-        steps.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        steps.setOpenExternalLinks(True)
         steps.setWordWrap(True)
         steps.setStyleSheet(
             "color: #aebad6; font-family: 'Segoe UI'; font-size: 9.5pt;"
@@ -4628,11 +4696,22 @@ class FirstRunKeyDialog(QDialog):
 
         self._error = QLabel("")
         self._error.setWordWrap(True)
-        self._error.setStyleSheet(
-            "color: #ff9f93; font-family: 'Segoe UI'; font-size: 9pt;"
-            " background: transparent;"
-        )
         self._error.hide()
+        self._message_kind = ""
+        self._message_styles = {
+            "error": (
+                "color: #ff9f93; font-family: 'Segoe UI'; font-size: 9pt;"
+                " background: transparent;"
+            ),
+            "warn": (
+                "color: #ffb86b; font-family: 'Segoe UI'; font-size: 9pt;"
+                " background: transparent;"
+            ),
+            "info": (
+                "color: #9ec5ff; font-family: 'Segoe UI'; font-size: 9pt;"
+                " background: transparent;"
+            ),
+        }
 
         privacy = QLabel(
             "Se guarda solo en este equipo (config.json, ignorado por git); nunca se sube "
@@ -4644,15 +4723,26 @@ class FirstRunKeyDialog(QDialog):
             " background: transparent;"
         )
 
-        later = QPushButton("Más tarde")
-        save = QPushButton("Guardar y empezar")
-        for button in (later, save):
+        self._open_ai = QPushButton("Abrir Google AI Studio  ↗")
+        self._paste = QPushButton("Pegar")
+        self._later = QPushButton("Más tarde")
+        self._save = QPushButton("Probar y guardar")
+        for button in (self._open_ai, self._paste, self._later, self._save):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setFixedHeight(34)
-        later.setToolTip("Podrás añadir tu clave más tarde en Ajustes → Clave de API.")
-        later.setStyleSheet(
-            """
+        self._open_ai.setFixedHeight(34)
+        self._paste.setFixedHeight(40)
+        self._paste.setFixedWidth(74)
+        self._later.setFixedHeight(34)
+        self._save.setFixedHeight(34)
+        self._open_ai.setToolTip(
+            "Se abrirá Google AI Studio en tu navegador para crear una clave gratuita."
+        )
+        self._paste.setToolTip("Pegar la clave desde el portapapeles.")
+        self._later.setToolTip(
+            "Podrás añadir tu clave más tarde en Ajustes → Clave de API."
+        )
+        secondary = """
             QPushButton {
                 background: rgba(255, 255, 255, 14);
                 color: #dfe7fb;
@@ -4665,9 +4755,12 @@ class FirstRunKeyDialog(QDialog):
             }
             QPushButton:hover { background: rgba(255, 255, 255, 30); }
             QPushButton:pressed { background: rgba(255, 255, 255, 8); }
-            """
-        )
-        save.setStyleSheet(
+            QPushButton:disabled { color: #7f8ba8; background: rgba(255, 255, 255, 6); }
+        """
+        self._open_ai.setStyleSheet(secondary)
+        self._paste.setStyleSheet(secondary)
+        self._later.setStyleSheet(secondary)
+        self._save.setStyleSheet(
             """
             QPushButton {
                 background: #4f7cff;
@@ -4681,15 +4774,27 @@ class FirstRunKeyDialog(QDialog):
             }
             QPushButton:hover { background: #6a91ff; }
             QPushButton:pressed { background: #3f68e0; }
+            QPushButton:disabled { background: #33456f; color: #b9c6e6; }
             """
         )
+
+        open_row = QHBoxLayout()
+        open_row.setContentsMargins(0, 0, 0, 0)
+        open_row.addWidget(self._open_ai)
+        open_row.addStretch(1)
+
+        key_row = QHBoxLayout()
+        key_row.setContentsMargins(0, 0, 0, 0)
+        key_row.setSpacing(8)
+        key_row.addWidget(self.key_edit, 1)
+        key_row.addWidget(self._paste)
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(8)
-        buttons.addWidget(later)
+        buttons.addWidget(self._later)
         buttons.addStretch(1)
-        buttons.addWidget(save)
+        buttons.addWidget(self._save)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
@@ -4698,37 +4803,182 @@ class FirstRunKeyDialog(QDialog):
         layout.addSpacing(2)
         layout.addWidget(intro)
         layout.addWidget(steps)
-        layout.addSpacing(4)
-        layout.addWidget(self.key_edit)
+        layout.addLayout(open_row)
+        layout.addSpacing(2)
+        layout.addLayout(key_row)
         layout.addWidget(self._error)
         layout.addWidget(privacy)
         layout.addSpacing(6)
         layout.addLayout(buttons)
 
+        self._checking = False
+        self._can_save_unverified = False
+        self._verify_queue: queue.Queue[tuple[int, str, str]] | None = None
+        self._verify_seq = 0
+        self._verify_timer = QTimer(self)
+        self._verify_timer.setInterval(80)
+        self._verify_timer.timeout.connect(self._poll_key_check)
+        self._verify_deadline = QTimer(self)
+        self._verify_deadline.setSingleShot(True)
+        self._verify_deadline.timeout.connect(self._on_key_check_timeout)
+
         self.key_edit.returnPressed.connect(self._try_accept)
         self.key_edit.textChanged.connect(self._on_text_changed)
-        later.clicked.connect(self.reject)
-        save.clicked.connect(self._try_accept)
+        self._open_ai.clicked.connect(self._open_ai_studio)
+        self._paste.clicked.connect(self._paste_from_clipboard)
+        self._later.clicked.connect(self.reject)
+        self._save.clicked.connect(self._try_accept)
         self._fit_height()
 
     def api_key(self) -> str:
         return self.key_edit.text().strip()
 
-    def _on_text_changed(self, text: str) -> None:
-        if self._error.isVisible() and text.strip():
+    def _set_message(self, text: str, kind: str = "error") -> None:
+        self._message_kind = kind
+        style = self._message_styles.get(kind, self._message_styles["error"])
+        self._error.setText(text)
+        self._error.setStyleSheet(style)
+        self._error.show()
+        self._fit_height()
+
+    def _clear_message(self) -> None:
+        if self._error.isVisible():
             self._error.hide()
             self._fit_height()
 
-    def _try_accept(self) -> None:
-        if not self.api_key():
-            self._error.setText(
-                "Pega tu clave de API para continuar, o pulsa «Más tarde»."
+    def _on_text_changed(self, _text: str) -> None:
+        if self._checking:
+            return
+        self._can_save_unverified = False
+        self._save.setText("Probar y guardar")
+        self._clear_message()
+
+    def _open_ai_studio(self) -> None:
+        if self._checking:
+            return
+        if not _open_external_url(AI_STUDIO_URL):
+            self._set_message(
+                "No pude abrir el navegador. Entra en https://aistudio.google.com/apikey",
+                "warn",
             )
-            self._error.show()
-            self._fit_height()
+
+    def _paste_from_clipboard(self) -> None:
+        if self._checking:
+            return
+        clipboard = QApplication.clipboard()
+        text = (clipboard.text() or "") if clipboard is not None else ""
+        text = "".join(text.split())
+        if not text:
+            self._set_message(
+                "El portapapeles está vacío. Copia la clave desde Google AI Studio.",
+                "warn",
+            )
             self.key_edit.setFocus(Qt.FocusReason.OtherFocusReason)
             return
-        self.accept()
+        self.key_edit.setText(text)
+        self.key_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.key_edit.end(False)
+        self._set_message("Clave pegada. Pulsa «Probar y guardar».", "info")
+
+    def _set_busy(self, busy: bool) -> None:
+        self.key_edit.setEnabled(not busy)
+        self._open_ai.setEnabled(not busy)
+        self._paste.setEnabled(not busy)
+        self._save.setEnabled(not busy)
+        if not busy:
+            self._save.setText("Probar y guardar")
+
+    def _try_accept(self) -> None:
+        if self._checking:
+            return
+        key = self.api_key()
+        if not key:
+            self._set_message(
+                "Pega tu clave de API para continuar, o pulsa «Más tarde».", "error"
+            )
+            self.key_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            return
+        if self._can_save_unverified:
+            self.accept()
+            return
+        self._start_key_check(key)
+
+    def _start_key_check(self, key: str) -> None:
+        self._checking = True
+        self._can_save_unverified = False
+        self._set_busy(True)
+        self._save.setText("Comprobando…")
+        self._set_message("Comprobando la clave con Gemini…", "info")
+        self._verify_seq += 1
+        seq = self._verify_seq
+        results: queue.Queue[tuple[int, str, str]] = queue.Queue()
+        self._verify_queue = results
+
+        def work() -> None:
+            try:
+                status, detail = validate_gemini_key(key)
+            except Exception:
+                status, detail = "unverified", UNVERIFIED_KEY_MESSAGE
+            results.put((seq, status, detail))
+
+        threading.Thread(target=work, daemon=True, name="validar-clave").start()
+        self._verify_timer.start()
+        self._verify_deadline.start(KEY_CHECK_UI_TIMEOUT_MS)
+
+    def _cancel_key_check(self) -> None:
+        self._verify_seq += 1
+        self._verify_timer.stop()
+        self._verify_deadline.stop()
+        self._verify_queue = None
+        self._checking = False
+
+    def _finish_check(self) -> None:
+        self._cancel_key_check()
+        self._set_busy(False)
+
+    def _poll_key_check(self) -> None:
+        results = self._verify_queue
+        if results is None:
+            self._verify_timer.stop()
+            return
+        try:
+            seq, status, detail = results.get_nowait()
+        except queue.Empty:
+            return
+        if seq != self._verify_seq:
+            return
+        self._finish_check()
+        if status == "ok":
+            self.accept()
+            return
+        if status == "invalid":
+            self._set_message(detail or INVALID_KEY_MESSAGE, "error")
+            self.key_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.key_edit.selectAll()
+            return
+        self._can_save_unverified = True
+        self._save.setText("Guardar sin comprobar")
+        self._set_message(detail or UNVERIFIED_KEY_MESSAGE, "warn")
+
+    def _on_key_check_timeout(self) -> None:
+        if not self._checking:
+            return
+        self._finish_check()
+        self._can_save_unverified = True
+        self._save.setText("Guardar sin comprobar")
+        self._set_message(
+            "No pude comprobar la clave a tiempo (revisa tu conexión). "
+            "Puedes guardarla igualmente.",
+            "warn",
+        )
+
+    def accept(self) -> None:
+        self._cancel_key_check()
+        super().accept()
+
+    def reject(self) -> None:
+        self._cancel_key_check()
+        super().reject()
 
     def _fit_height(self) -> None:
         layout = self.layout()

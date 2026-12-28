@@ -29,9 +29,16 @@ ocultarla o salir, se deshace en partículas.
    ver errores en pantalla, ejecuta `.venv\Scripts\python.exe pet.py`. La primera vez se
    crea `config.json` con los valores por defecto y `api_key` vacía; como aún no hay clave,
    Chispa muestra un diálogo de bienvenida pidiéndote **tu propia clave de API de Gemini**.
-   Pega la clave en el campo (se ve enmascarada), pulsa *Guardar y empezar* y listo: se
-   escribe en tu `config.json` local y ya puedes preguntar sin reiniciar.
-5. Si pulsas *Más tarde*, Chispa arranca igualmente y te recordará la clave en el siguiente
+   Pulsa *Abrir Google AI Studio ↗* (se abre la página oficial en tu navegador), crea allí
+   tu clave gratuita, cópiala y pégala en el campo (se ve enmascarada) con `Ctrl+V` o con el
+   botón *Pegar*. Después pulsa *Probar y guardar* (o pulsa `Enter`): Chispa comprueba la
+   clave con una petición mínima a Gemini y, si es válida, la guarda en tu `config.json`
+   local y ya puedes preguntar sin reiniciar.
+   - Si Google rechaza la clave, el diálogo no se cierra y te avisa para que la revises o
+     crees otra.
+   - Si no hay conexión o Gemini tarda demasiado (~9 s), no te bloquea: avisa y cambia el
+     botón a *Guardar sin comprobar* para que puedas guardarla igualmente.
+5. Si pulsas *Más tarde* (o `Esc`), Chispa arranca igualmente y te recordará la clave en el siguiente
    inicio (o al preguntar). Puedes añadirla cuando quieras desde clic derecho en Chispa o en
    el icono de la bandeja → *Ajustes…* → sección **CLAVE DE API** → *Guardar*. También puedes
    copiar `config.example.json` a `config.json` y rellenar `"api_key"`, o definir la variable
@@ -317,11 +324,18 @@ Puedes cambiarlo de tres formas, todas sin reiniciar:
 - Primer arranque sin clave: `main()` llama a `PetController.prompt_api_key_if_needed()`
   antes de `app.exec()`. Si no hay clave disponible (ni en `config.json` ni en
   `GEMINI_API_KEY`/`GOOGLE_API_KEY`) y no se arrancó con `--startup`, abre
-  `FirstRunKeyDialog`: campo enmascarado, pasos con enlace a Google AI Studio y botones
-  *Guardar y empezar* / *Más tarde*. Al guardar escribe solo `api_key` en `config.json`
-  (sin tocar el resto de ajustes) y actualiza la configuración en caliente; con *Más tarde*
-  no guarda nada y la clave se vuelve a pedir en el siguiente inicio sin clave. Mientras el
-  diálogo está abierto se ignoran el atajo global y el clic fuera.
+  `FirstRunKeyDialog`: campo enmascarado, botón *Abrir Google AI Studio ↗* (abre
+  `https://aistudio.google.com/apikey` en el navegador), botón *Pegar* (toma la clave del
+  portapapeles y quita espacios/saltos), pasos numerados y botones *Probar y guardar* /
+  *Más tarde*. Al guardar, `validate_gemini_key()` comprueba la clave en segundo plano con
+  una petición mínima (`models.list` con `page_size=1`, timeout de 8 s) usando
+  `google-genai`: si es válida se acepta y escribe solo `api_key` en `config.json` (sin
+  tocar el resto de ajustes) y actualiza la configuración en caliente; si Google la rechaza
+  (401/403, `API_KEY_INVALID`, etc.) no se cierra y se muestra el error; si no se puede
+  comprobar (sin conexión, timeout, 5xx) se ofrece *Guardar sin comprobar*; un 429 se
+  considera clave válida. Con *Más tarde* no guarda nada y la clave se vuelve a pedir en el
+  siguiente inicio sin clave. Mientras el diálogo está abierto se ignoran el atajo global y
+  el clic fuera. *Ajustes… → Clave de API* sigue guardando al instante sin validar.
 - La caja de pregunta usa el mismo forzado de primer plano al mostrarse (al instante y
   con reintentos a 0 y 90 ms) y devuelve el foco a su `QLineEdit` en cada activación de
   la ventana; así las teclas van a Chispa y no a la aplicación que estaba delante.
@@ -405,6 +419,9 @@ Puedes cambiarlo de tres formas, todas sin reiniciar:
   **CLAVE DE API** (o revisa `api_key` / la variable de entorno) y vuelve a preguntar (no
   hace falta reiniciar).
 - **"La clave de API no es válida"** → copia la clave completa desde AI Studio.
+- **El diálogo de bienvenida rechaza la clave** → comprueba que la copiaste entera (mejor
+  con el botón *Pegar* o `Ctrl+V`) o crea una nueva en Google AI Studio. Si el problema es
+  que no hay conexión, Chispa te ofrecerá *Guardar sin comprobar*.
 - **"No encontré el modelo…"** → cambia `model` en `config.json`.
 - **Cuota agotada** → espera un momento o revisa los límites de tu cuenta de Gemini. Si lo
   que falla es la búsqueda web, Chispa ya responde sin fuentes con un aviso; tras 2 minutos
